@@ -1,7 +1,14 @@
 import express from 'express';
 import { createServer } from 'http';
 import { Server } from 'socket.io';
-import { RULES } from '../extension/src/rules.js';
+
+const RULES = {
+  minTickGapMs: 120,
+  maxDelta: 25,
+  replayMemory: 32,
+  shieldCombo: 10,
+  shieldCooldownMs: 30000,
+};
 
 const app = express(), http = createServer(app);
 const io = new Server(http, { cors: { origin: '*' }, maxHttpBufferSize: 2048 });
@@ -15,11 +22,15 @@ const snapshot = (r) => ({
     const p = [...r.players.values()].filter((x) => x.teamId === teamId);
     const sum = p.reduce((s, x) => s + x.score, 0);
     const live = p.filter((x) => x.online && Date.now() - x.last < 1000);
-    return { teamId, players: p.length,
+    return {
+      teamId,
+      players: p.length,
       combo: Math.max(0, ...p.map((x) => x.combo)),
       mult: live.length ? live.reduce((s, x) => s + x.mult, 0) / live.length : 1,
       status: live.some((x) => x.status === 'Perfect') ? 'SINGING - PERFECT'
-        : live.some((x) => x.status === 'Good') ? 'SINGING - GOOD' : live.length ? 'LIVE' : 'IDLE', score: Math.round(r.norm && p.length ? sum / p.length : sum) };
+        : live.some((x) => x.status === 'Good') ? 'SINGING - GOOD' : live.length ? 'LIVE' : 'IDLE',
+      score: Math.round(r.norm && p.length ? sum / p.length : sum),
+    };
   }),
   players: [...r.players].map(([id, { seen, last, owner, offAt, ...p }]) => ({ id, ...p })),
   round: r.round,
@@ -98,14 +109,14 @@ io.on('connection', (socket) => {
     const r = rooms.get(socket.data.roomId);
     const p = socket.data.owned?.has(d?.playerId) ? r?.players.get(d.playerId) : null;
     if (!p || d.roomId !== socket.data.roomId) return reply('no_room');
-    if (d.round !== r.round) return reply('stale_round'); // old round = stale
+    if (d.round !== r.round) return reply('stale_round');
     const now = Date.now();
     const nums = [d.deltaScore, d.combo, d.antiCheatMult, d.songTimeMs];
-    if (now - p.last < RULES.minTickGapMs || !nums.every(Number.isFinite)) return reply('rate_limit');              // rate limit
+    if (now - p.last < RULES.minTickGapMs || !nums.every(Number.isFinite)) return reply('rate_limit');
     if (d.deltaScore < 0 || d.deltaScore > RULES.maxDelta || d.combo < 0) return reply('invalid');
-    if (d.songTimeMs < Math.max(0, ...p.seen.slice(-1)) - 2000) p.seen = []; // seek back or new video
+    if (d.songTimeMs < Math.max(0, ...p.seen.slice(-1)) - 2000) p.seen = [];
     if (d.songTimeMs < 0 || d.songTimeMs > 864e5 || p.seen.includes(d.songTimeMs)) return reply('ts_rejected');
-    reply(''); // stale/replayed
+    reply('');
     p.last = now; p.seen = [...p.seen.slice(1 - RULES.replayMemory), d.songTimeMs];
     p.mult = Math.min(1, Math.max(0, d.antiCheatMult)); p.status = String(d.status).slice(0, 20); p.score += d.deltaScore;
     p.best = Math.max(p.best, d.combo); p.ticks++; p.clean += p.mult;
@@ -123,8 +134,10 @@ io.on('connection', (socket) => {
 
 function put(r, socket, id, teamId, name) {
   const old = r.players.get(id);
-  r.players.set(id, { score: 0, best: 0, ticks: 0, clean: 0, seen: [], ...old, teamId, name,
-    combo: old?.combo || 0, online: true, owner: socket.id, last: 0, mult: 1, status: '' });
+  r.players.set(id, {
+    score: 0, best: 0, ticks: 0, clean: 0, seen: [], ...old, teamId, name,
+    combo: old?.combo || 0, online: true, owner: socket.id, last: 0, mult: 1, status: '',
+  });
   socket.data.owned.add(id);
 }
 
@@ -149,7 +162,6 @@ setInterval(() => {
   }
 }, 250);
 
-// Spectator view: http://localhost:3000/board?room=abcd
 app.get('/board', (req, res) => res.send(`<!doctype html><title>Scoreboard</title>
 <style>body{background:#0b0b14;color:#fff;font:16px system-ui;margin:16px}#o{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(240px,1fr))}
 section{border:2px solid #7c3aed;border-radius:12px;padding:12px}p{margin:4px 0;overflow-wrap:anywhere}</style>
@@ -163,4 +175,5 @@ s.on('scoreboard:update', b => { o.textContent = '';
     b.players.filter(p => p.teamId === t.teamId).forEach(p => add(c, 'p', p.name + ' · ' + Math.round(p.score) + ' pts · x' + p.combo + (p.online ? '' : ' (offline)'))); }); });
 </script>`));
 
-http.listen(3000, '127.0.0.1', () => console.log('http://localhost:3000'));
+const PORT = process.env.PORT || 3000;
+http.listen(PORT, '0.0.0.0', () => console.log(`Listening on ${PORT}`));
